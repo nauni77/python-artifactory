@@ -110,9 +110,11 @@ def handle_exception(error: requests.exceptions.HTTPError,
                 raise RepositoryNotFoundError(
                     f"Bad Request - Repository replication not found or invalid key. Message: {message}") from error
             elif service_type == ServiceType.USERS:
-                logger.error(f"Bad Request - User not found or invalid key. Message: {message}")
-                raise UserNotFoundError(
-                    f"Bad Request - User not found or invalid key. Message: {message}") from error
+                # The users API answers 404 for a missing user. A 400 means the request was rejected,
+                # e.g. a password which does not match the password policy or an invalid username.
+                logger.error(f"Bad Request - invalid user data. Message: {message}. Response: {http_response.text}")
+                raise BadRequestError(
+                    f"Bad Request - invalid user data. Message: {message}. Response: {http_response.text}") from error
             elif service_type == ServiceType.GROUPS:
                 logger.error(f"Bad Request - Group not found or invalid key. Message: {message}")
                 raise GroupNotFoundError(

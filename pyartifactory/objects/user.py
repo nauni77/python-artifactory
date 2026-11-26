@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import urllib.parse
 from typing import List
 
 import requests
@@ -26,6 +27,10 @@ class ArtifactoryUser(ArtifactoryObject):
     """
     _uri_v2 = "access/api/v2/users"
 
+    def _user_uri(self, username: str) -> str:
+        """URI of a single user, the username is URL encoded (e.g. users from LDAP/SAML with special characters)."""
+        return f"{self._uri_v2}/{urllib.parse.quote(username, safe='')}"
+
     def create(self, user: NewUser) -> UserDetails:
         """
         Create user
@@ -45,7 +50,6 @@ class ArtifactoryUser(ArtifactoryObject):
             # So we just pass here and continue to create the user.
             pass
         else:
-            logger.error("User %s already exists", username)
             raise UserAlreadyExistsError(f"User {username} already exists")
 
         data = user.model_dump(exclude_none=True)
@@ -73,22 +77,46 @@ class ArtifactoryUser(ArtifactoryObject):
         :return: UserModel
         """
         try:
-            response = self._get(f"{self._uri_v2}/{name}")
+            response = self._get(self._user_uri(name))
             logger.debug("User %s found", name)
             return UserDetails(**response.json())
         except requests.exceptions.HTTPError as error:
             handle_exception(error, f"User {name} retrieval failed", ServiceType.USERS)
 
-    def list(self) -> List[SimpleUser]:
+    def list(self, page_size: int | None = None) -> List[SimpleUser]:
         """
         Lists all the users
         API: https://docs.jfrog.com/administration/reference/getuserlist
 
+        The API is paginated: each response contains a "cursor" pointing to the next page.
+        All pages are fetched, so the result always contains all users.
+
+        :param page_size: Number of users per request ("limit"), None uses the default of Artifactory
         :return: UserList
         """
-        response = self._get(route=f"{self._uri_v2}", headers={"accept": "application/json"})
-        logger.debug("List all users successful")
-        return [SimpleUser(**user) for user in response.json().get("users", [])]
+        users: List[SimpleUser] = []
+        seen_cursors: set[str] = set()
+        cursor: str | None = None
+        while True:
+            params: dict[str, object] = {}
+            if page_size is not None:
+                params["limit"] = page_size
+            if cursor is not None:
+                params["cursor"] = cursor
+            try:
+                response = self._get(route=self._uri_v2, headers={"accept": "application/json"}, params=params)
+            except requests.exceptions.HTTPError as error:
+                handle_exception(error, "List users failed", ServiceType.USERS)
+            body = response.json()
+            page = body.get("users", [])
+            users.extend(SimpleUser(**user) for user in page)
+            cursor = body.get("cursor")
+            # the last page has no cursor; also stop on an empty page or a repeated cursor to never loop endlessly
+            if not cursor or not page or cursor in seen_cursors:
+                break
+            seen_cursors.add(cursor)
+        logger.debug("List all users successful, found %d users", len(users))
+        return users
 
     def update_partial(self, username: str, data: dict[str, object]) -> UserDetails:
         """
@@ -108,12 +136,8 @@ class ArtifactoryUser(ArtifactoryObject):
         :param data: Dictionary of values to update
         :return: UserDetails
         """
-        username = username
-
         # check if user exists, if not raise UserNotFoundError
         self.get(username)
-
-        data = data
 
         # define application/json for the request
         headers = {
@@ -121,13 +145,17 @@ class ArtifactoryUser(ArtifactoryObject):
             "content-type": "application/json",
         }
 
-        logger.info(f"update existing user {username} with values: {data}")
+        # only log the changed keys, never the values: they may contain a password
+        logger.info("update existing user %s, changed fields: %s", username, [getattr(key, "value", key) for key in data])
 
-        self._patch(
-            f"{self._uri_v2}/{username}",
-            headers=headers,
-            json=data,
-        )
+        try:
+            self._patch(
+                self._user_uri(username),
+                headers=headers,
+                json=data,
+            )
+        except requests.exceptions.HTTPError as error:
+            handle_exception(error, f"User {username} update failed", ServiceType.USERS)
 
         logger.debug("User %s successfully updated", username)
         return self.get(username)
@@ -140,9 +168,12 @@ class ArtifactoryUser(ArtifactoryObject):
 
         :param username: username of the user to update
         :param data: User object
+        :raises ValueError: if data is None
         :return: UserDetails
         """
-        values = data.model_dump(exclude_none=True, exclude={"last_logged_in", "groups", "status", "realm"}) if data is not None else {}
+        if data is None:
+            raise ValueError("data must not be None")
+        values = data.model_dump(exclude_none=True, exclude={"last_logged_in", "groups", "status", "realm"})
         return self.update_partial(username, values)
 
     def delete(self, username: str) -> None:
@@ -153,8 +184,10 @@ class ArtifactoryUser(ArtifactoryObject):
         :param username: Name of the user to delete
         :return: None
         """
-        self.get(username)
-        self._delete(f"{self._uri_v2 }/{username}")
+        try:
+            self._delete(self._user_uri(username))
+        except requests.exceptions.HTTPError as error:
+            handle_exception(error, f"User {username} deletion failed", ServiceType.USERS)
         logger.debug("User %s successfully deleted", username)
 
     def unlock(self, name: str) -> None:
@@ -162,11 +195,21 @@ class ArtifactoryUser(ArtifactoryObject):
         Unlock user
         API: https://docs.jfrog.com/administration/reference/unlockuser
 
+        Artifactory answers 404 for a missing user and for a user which is not locked.
+        To distinguish both, the existence of the user is checked first.
+        Unlocking a user which is not locked is not an error, nothing needs to be done.
+
         :param name: Name of the user to unlock
+        :raises UserNotFoundError: if the user does not exist
         :return none
         """
-        # curl --request POST \
-        #      --url https://trepo.intra.vsa.de/access/api/v2/users/py_test_user/unlock \
-        #      --header 'authorization: Bearer my_token'
-        self._post(f"{self._uri_v2}/{name}/unlock")
-        logger.debug("User % successfully unlocked", name)
+        # raises UserNotFoundError if the user does not exist
+        self.get(name)
+        try:
+            self._post(f"{self._user_uri(name)}/unlock")
+        except requests.exceptions.HTTPError as error:
+            if error.response is not None and error.response.status_code == 404:
+                logger.info("User %s is not locked, nothing to unlock", name)
+                return
+            handle_exception(error, f"User {name} unlock failed", ServiceType.USERS)
+        logger.debug("User %s successfully unlocked", name)
