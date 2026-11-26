@@ -65,7 +65,8 @@ class ArtifactoryArtifact(ArtifactoryObject):
             if not topdown:
                 yield info
 
-    def info(self, artifact_path: Path | str) -> ArtifactInfoResponse:
+    def info(self,
+             artifact_path: Path | str) -> ArtifactInfoResponse:
         """
         Retrieve information about a file or a folder
 
@@ -90,13 +91,11 @@ class ArtifactoryArtifact(ArtifactoryObject):
             handle_exception(error, str(artifact_path), ServiceType.ARTIFACTS)
 
 
-    def deploy(
-        self,
-        local_file_location: Path | str,
-        artifact_path: Path | str,
-        properties: Dict[str, List[str]] | None = None,
-        checksum_enabled: bool = False,
-    ) -> ArtifactInfoResponse:
+    def deploy(self,
+               local_file_location: Path | str,
+               artifact_path: Path | str,
+               properties: Dict[str, List[str]] | None = None,
+               checksum_enabled: bool = False) -> ArtifactInfoResponse:
         """
         API:
         - Deploy Artifact or Create Directory
@@ -110,7 +109,11 @@ class ArtifactoryArtifact(ArtifactoryObject):
         :param artifact_path: Path to artifactory in Artifactory
         :param properties: Properties to set on the artifact
         :param local_file_location: Location of the file or folder to deploy
-        :param checksum_enabled: Enable checksum generation and use it for validation of the deployment
+        :param checksum_enabled: Enable checksum generation and use it for validation of the deployment.
+                                 This does not upload the file if the checksum already exists in Artifactory.
+                                 This is useful for large files that are already present in Artifactory.
+                                 It fails, if the checksum does not exist in Artifactory,
+                                 so it is not a replacement for a normal deploy.
         """
 
         local_file = Path(local_file_location)
@@ -127,7 +130,10 @@ class ArtifactoryArtifact(ArtifactoryObject):
             artifact_folder = Path("artifactory", artifact_path)
             properties_param_str = ""
             if properties is not None:
-                properties_param_str = ";".join(f"{k}={value}" for k, values in properties.items() for value in values)
+                # matrix parameters: one key=value pair per value. Artifactory does not unescape backslashes here,
+                # so the values are percent-encoded instead (";" would otherwise start a new property)
+                properties_param_str = ";".join(f"{k}={urllib.parse.quote(value, safe='')}"
+                                                for k, values in properties.items() for value in values)
             route = ";".join(s for s in [artifact_folder.as_posix(), properties_param_str] if s)
             artifact_check_sums = Checksums.generate(local_file)
             headers = {
@@ -162,7 +168,9 @@ class ArtifactoryArtifact(ArtifactoryObject):
 
 
 
-    def _download(self, artifact_path: str, local_directory_path: Optional[Path] = None) -> Path:
+    def _download(self,
+                  artifact_path: str,
+                  local_directory_path: Optional[Path] = None) -> Path:
         """
         Download artifact (file) into local directory.
         :param artifact_path: Path to file in Artifactory
@@ -177,13 +185,17 @@ class ArtifactoryArtifact(ArtifactoryObject):
         else:
             local_file_full_path = Path(local_filename)
 
+        # open the stream first, so that no empty file is created if the artifact does not exist
+        chunks = self.stream(artifact_path)
         with local_file_full_path.open("wb") as file:
-            for chunk in self.stream(artifact_path):
+            for chunk in chunks:
                 file.write(chunk)
         logger.debug("Artifact %s successfully downloaded", local_filename)
         return local_file_full_path
 
-    def stream(self, artifact_path: str, chunk_size: int = 8192) -> Iterator[bytes]:
+    def stream(self,
+               artifact_path: str,
+               chunk_size: int = 8192) -> Iterator[bytes]:
         """
         Open an Iterator stream of an artifact (file).
         :param artifact_path: Path to file in Artifactory
@@ -193,40 +205,73 @@ class ArtifactoryArtifact(ArtifactoryObject):
         artifact_path = artifact_path.lstrip("/")
 
         artifact_path_url = urllib.parse.quote(artifact_path)
+        try:
+            response = self._get(f"artifactory/{artifact_path_url}", stream=True)
+        except requests.exceptions.HTTPError as error:
+            handle_exception(error, f"Artifact path: {artifact_path}", ServiceType.ARTIFACTS)
         # Filter out keep-alive new chunks with a filter function
         return filter(
             lambda chunk: chunk,
-            self._get(f"{artifact_path_url}", stream=True).iter_content(chunk_size=chunk_size),
+            response.iter_content(chunk_size=chunk_size),
         )
 
-    def retrieve(self, repo_key: str, file_path: str) -> Path | None:
+    def retrieve(self,
+                 repo_key: str,
+                 file_path: str,
+                 local_directory_path: Path | str = ".",
+                 chunk_size: int = 8192) -> Path:
         """
-        interesting new API:
+        Retrieve Artifact: download an artifact (file) into a local directory.
+        API: https://docs.jfrog.com/artifactory/reference/retrieveartifact
+             GET /artifactory/{repoKey}/{filePath}
 
-        retrieve artifact
-        https://docs.jfrog.com/artifactory/reference/retrieveartifact
+        Further interesting APIs (not implemented yet):
+        - retrieve folder or repository archive
+          https://docs.jfrog.com/artifactory/reference/retrievefolderorrepositoryarchive
+        - artifacts sync download (to trigger caching on remote repositories)
+          -> download without downloading the file to the client. Just show the download progress.
+          https://docs.jfrog.com/artifactory/reference/artifactsyncdownload
 
-        retrieve folder or repository archive
-        https://docs.jfrog.com/artifactory/reference/retrievefolderorrepositoryarchive
-
-        artifacts sync download (to trigger caching on remote repositories)
-        -> download without downloading the file to the client. Just show the download progress.
-        https://docs.jfrog.com/artifactory/reference/artifactsyncdownload
-
-        Download an artifact (file) into local directory.
+        :param repo_key: Key of the repository, e.g. "test-generic"
+        :param file_path: Path to the file inside the repository, e.g. "folder/file.txt"
+        :param local_directory_path: Local directory where the file will be stored, default "."
+        :param chunk_size: Size of bytes in a chunk while streaming the content
+        :return: Path of the downloaded local file
+        :raises ArtifactNotFoundError: if the artifact does not exist
         """
-        # not needed just because of "old" download method
-        #artifact_path: str = f"{repo_key}/{file_path}"
+        repo_key = repo_key.strip("/")
+        file_path = file_path.strip("/")
+        if not repo_key or not file_path:
+            raise ValueError("repo_key and file_path must not be empty")
 
-        # https://{jfrog_url}/artifactory/{repoKey}/{filePath}
-        # TODO: N.I.Y.
-        raise NotImplementedError("N.I.Y.")
+        artifact_path = f"{repo_key}/{file_path}"
+        route = f"artifactory/{urllib.parse.quote(artifact_path)}"
 
-    def download(self, artifact_path: str, local_directory_path: str = ".") -> Path:
+        local_directory = Path(local_directory_path)
+        local_directory.mkdir(parents=True, exist_ok=True)
+        local_file = local_directory / file_path.split("/")[-1]
+
+        try:
+            with self._get(route, stream=True) as response, local_file.open("wb") as file:
+                for chunk in response.iter_content(chunk_size=chunk_size):
+                    if chunk:  # filter out keep-alive chunks
+                        file.write(chunk)
+        except requests.exceptions.HTTPError as error:
+            handle_exception(error, f"Artifact path: {artifact_path}", ServiceType.ARTIFACTS)
+        except Exception:
+            # do not leave a partially written file behind
+            local_file.unlink(missing_ok=True)
+            raise
+
+        logger.debug("Artifact %s successfully retrieved to %s", artifact_path, local_file)
+        return local_file
+
+    def download(self,
+                 artifact_path: str,
+                 local_directory_path: str = ".") -> Path:
         """
-        TODO: This is not working anymore! Just create an exception and an empty file in root project.
-
         Download an artifact (file or directory) into local directory.
+        Directories are walked recursively via the storage API, files are retrieved one by one.
 
         :param artifact_path: Path to file or directory in Artifactory, includes the repository name
         :param local_directory_path: Local path to where the artifact will be downloaded, default "."
@@ -246,18 +291,17 @@ class ArtifactoryArtifact(ArtifactoryObject):
         return Path(local_directory_path).joinpath(basename)
 
 
-    def list(
-        self,
-        artifact_path: str,
-        recursive: bool = True,
-        depth: int | None = None,
-        list_folders: bool = True) -> ArtifactListResponse:
+    def list(self,
+             artifact_path: str,
+             recursive: bool = True,
+             depth: int | None = None,
+             list_folders: bool = True) -> ArtifactListResponse:
         """
         Get Storage Item Information
         Retrieve a list of files or a folders
         API: https://docs.jfrog.com/artifactory/reference/getstorageitem
 
-        :param artifact_path: Path to folder in Artifactory
+        :param artifact_path: Path to _folder_ in Artifactory
         :param recursive: Recursively retrieve files and folders
         :param depth: The depth to recursively retrieve
         :param list_folders: True, include folders in the response; False, only include files in the response
@@ -280,25 +324,52 @@ class ArtifactoryArtifact(ArtifactoryObject):
                 raise ArtifactNotFoundError(f"Artifact {artifact_path} does not exist")
             handle_exception(error, f"Artifact path: {artifact_path}", ServiceType.ARTIFACTS)
 
-    def _format_properties(self, properties: Dict[str, List[str]]):
-        properties_param_str = ""
-        for k, v in properties.items():
-            values_str = ",".join(v)
-            properties_param_str += f"{k}={values_str};"
-        return properties_param_str.rstrip(";")
+    # characters with a special meaning in the "properties" parameter: ";" separates properties,
+    # "=" separates key and value, "," and "|" separate multiple values.
+    # A backslash itself is NOT escaped: Artifactory does not unescape "\\", it would store two backslashes.
+    _PROPERTY_SPECIAL_CHARS = (",", "|", ";", "=")
 
-    def properties(self, artifact_path: str, properties: Optional[List[str]] = None) -> ArtifactPropertiesResponse:
+    @classmethod
+    def _escape_property_value(cls,
+                               value: str) -> str:
         """
-        :param artifact_path: Path to file in Artifactory
-        :param properties: List of properties to retrieve
+        Escape the special characters of a property value with a backslash.
+        Used for the "properties" query parameter of set_properties.
+        Not usable for the matrix parameters of deploy, there Artifactory does not unescape, see deploy().
+        """
+        for char in cls._PROPERTY_SPECIAL_CHARS:
+            value = value.replace(char, f"\\{char}")
+        return value
+
+    def _format_properties(self,
+                           properties: Dict[str, List[str]]) -> str:
+        """
+        Format properties for the "properties" parameter: key1=v1,v2;key2=v3
+        Values are escaped, keys not, because Artifactory rejects keys with special characters anyway.
+        """
+        return ";".join(
+            f"{key}={','.join(self._escape_property_value(value) for value in values)}"
+            for key, values in properties.items()
+        )
+
+    def properties(self,
+                   artifact_path: str,
+                   properties: Optional[List[str]] = None) -> ArtifactPropertiesResponse:
+        """
+        API: https://docs.jfrog.com/artifactory/reference/getitemproperties
+
+        :param artifact_path: Path to file or folder in Artifactory
+        :param properties: List of properties to retrieve, all properties if empty
         :return: Artifact properties
+        :raises ArtifactNotFoundError: if the artifact does not exist
+        :raises PropertyNotFoundError: if the artifact exists but none of the requested properties is set
         """
         if properties is None:
             properties = []
         artifact_path = artifact_path.lstrip("/")
         try:
             response = self._get(
-                f"artifactory/api/storage/{artifact_path}",
+                f"artifactory/api/storage/{urllib.parse.quote(artifact_path)}",
                 params={"properties": ",".join(properties)},
             )
             logger.debug("Artifact Properties successfully retrieved")
@@ -306,7 +377,11 @@ class ArtifactoryArtifact(ArtifactoryObject):
         except requests.exceptions.HTTPError as error:
             http_response: Union[Response, None] = error.response
             if isinstance(http_response, Response) and http_response.status_code == 404:
-                raise PropertyNotFoundError(f"Properties {properties} were not found on artifact {artifact_path}")
+                # Artifactory answers 404 for a missing artifact and for missing properties as well,
+                # info() raises ArtifactNotFoundError if the artifact itself does not exist
+                self.info(artifact_path)
+                raise PropertyNotFoundError(
+                    f"Properties {properties} were not found on artifact {artifact_path}") from error
             handle_exception(error, f"Artifact path: {artifact_path}", ServiceType.ARTIFACTS)
 
     def set_properties(
@@ -376,57 +451,86 @@ class ArtifactoryArtifact(ArtifactoryObject):
                 raise BadPropertiesError("Error updating artifact properties")
             handle_exception(error, f"Error updating artifact properties", ServiceType.ARTIFACTS)
 
-    def stats(self, artifact_path: str) -> ArtifactStatsResponse:
+    def stats(self,
+              artifact_path: str) -> ArtifactStatsResponse:
         """
+        API: https://docs.jfrog.com/artifactory/reference/filestatistics
+
         :param artifact_path: Path to file in Artifactory
         :return: Artifact Stats
+        :raises ArtifactNotFoundError: if the artifact does not exist
         """
         artifact_path = artifact_path.lstrip("/")
-        response = self._get(f"artifactory/api/storage/{artifact_path}?stats")
+        try:
+            response = self._get(f"artifactory/api/storage/{urllib.parse.quote(artifact_path)}?stats")
+        except requests.exceptions.HTTPError as error:
+            handle_exception(error, f"Artifact path: {artifact_path}", ServiceType.ARTIFACTS)
         logger.debug("Artifact stats successfully retrieved")
         return ArtifactStatsResponse(**response.json())
 
-    def copy(self, artifact_current_path: str, artifact_new_path: str, dryrun: bool = False) -> ArtifactInfoResponse:
+    def copy(self,
+             artifact_current_path: str,
+             artifact_new_path: str,
+             dryrun: bool = False) -> ArtifactInfoResponse:
         """
         API: https://docs.jfrog.com/artifactory/reference/copyitem
 
         :param artifact_current_path: Current path to file
         :param artifact_new_path: New path to file
         :param dryrun: Dry run
-        :return: ArtifactInfoResponse: info of the copied artifact
+        :return: ArtifactInfoResponse: info of the copied artifact, on dry run the info of the source artifact
+        """
+        return self._copy_or_move("copy", artifact_current_path, artifact_new_path, dryrun)
+
+    def _copy_or_move(self,
+                      operation: str,
+                      artifact_current_path: str,
+                      artifact_new_path: str,
+                      dryrun: bool) -> ArtifactInfoResponse:
+        """
+        Inner call for copy and move, both APIs have the same signature.
+
+        :param operation: "copy" or "move"
+        :return: info of the target artifact, on dry run the info of the (unchanged) source artifact
         """
         artifact_current_path = artifact_current_path.lstrip("/")
         artifact_new_path = artifact_new_path.lstrip("/")
-        dry = 1 if dryrun else 0
-
-        self._post(f"artifactory/api/copy/{artifact_current_path}?to={artifact_new_path}&dry={dry}")
-        logger.debug("Artifact %s successfully copied", artifact_current_path)
+        try:
+            self._post(f"artifactory/api/{operation}/{urllib.parse.quote(artifact_current_path)}",
+                       params={"to": f"/{artifact_new_path}", "dry": int(dryrun)})
+        except requests.exceptions.HTTPError as error:
+            handle_exception(error, f"Artifact path: {artifact_current_path}", ServiceType.ARTIFACTS)
+        if dryrun:
+            # nothing was changed, the target does not exist
+            logger.debug("Artifact %s: %s dry run successful", artifact_current_path, operation)
+            return self.info(artifact_current_path)
+        logger.debug("Artifact %s: %s to %s successful", artifact_current_path, operation, artifact_new_path)
         return self.info(artifact_new_path)
 
-    def move(self, artifact_current_path: str, artifact_new_path: str, dryrun: bool = False) -> ArtifactInfoResponse:
+    def move(self,
+             artifact_current_path: str,
+             artifact_new_path: str,
+             dryrun: bool = False) -> ArtifactInfoResponse:
         """
         API: https://docs.jfrog.com/artifactory/reference/moveitem
 
         :param artifact_current_path: Current path to file
         :param artifact_new_path: New path to file
         :param dryrun: Dry run
-        :return: ArtifactInfoResponse: info of the moved artifact
+        :return: ArtifactInfoResponse: info of the moved artifact, on dry run the info of the source artifact
         """
-        artifact_current_path = artifact_current_path.lstrip("/")
-        artifact_new_path = artifact_new_path.lstrip("/")
+        return self._copy_or_move("move", artifact_current_path, artifact_new_path, dryrun)
 
-        dry = 1 if dryrun else 0
-
-        self._post(f"artifactory/api/move/{artifact_current_path}?to={artifact_new_path}&dry={dry}")
-        logger.debug("Artifact %s successfully moved", artifact_current_path)
-        return self.info(artifact_new_path)
-
-    def delete(self, artifact_path: str) -> None:
+    def delete(self,
+               artifact_path: str) -> None:
         """
         API: https://docs.jfrog.com/artifactory/reference/deleteitem
 
         :param artifact_path: Path to file in Artifactory
         """
         artifact_path = artifact_path.lstrip("/")
-        self._delete(f"{artifact_path}")
+        try:
+            self._delete(f"artifactory/{urllib.parse.quote(artifact_path)}")
+        except requests.exceptions.HTTPError as error:
+            handle_exception(error, f"Artifact path: {artifact_path}", ServiceType.ARTIFACTS)
         logger.debug("Artifact %s successfully deleted", artifact_path)
