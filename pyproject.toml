@@ -85,6 +85,9 @@ exclude = '''
 [tool.pytest.ini_options]
 addopts = [
     "--import-mode=importlib",
+    # order the tests only inside their class: with the default (global) scope the tests of different classes
+    # are interleaved and tearDownClass of one class deletes the test data another class still needs
+    "--order-scope=class",
 ]
 log_cli = true
 log_cli_level = "INFO"
