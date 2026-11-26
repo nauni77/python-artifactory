@@ -11,21 +11,21 @@ from pyartifactory.tests.data.data import TestAuthConfig, TestData
 class TestBaseReal(unittest.TestCase):
 
     # TEST CLIENTS to access our Artifactory instances, with different users and permissions.
-    TEST_ADMIN_SOURCE: TestAuthConfig = TestAuthConfig(
+    _TEST_ADMIN_SOURCE: TestAuthConfig = TestAuthConfig(
         url=os.environ["ARTIFACTORY_SOURCE_URL"],
         bearer_token=os.environ["ARTIFACTORY_SOURCE_ADMIN_BEARER_TOKEN"],
         username="admin",
         password=os.environ["ARTIFACTORY_SOURCE_ADMIN_PASSWORD"],
     )
 
-    TEST_ADMIN_TARGET: TestAuthConfig = TestAuthConfig(
+    _TEST_ADMIN_TARGET: TestAuthConfig = TestAuthConfig(
         url=os.environ["ARTIFACTORY_TARGET_URL"],
         bearer_token=os.environ["ARTIFACTORY_TARGET_ADMIN_BEARER_TOKEN"],
         username="admin",
         password=os.environ["ARTIFACTORY_TARGET_ADMIN_PASSWORD"],
     )
 
-    TEST_ADMIN_DEFAULT: TestAuthConfig = TestAuthConfig(
+    _TEST_ADMIN_DEFAULT: TestAuthConfig = TestAuthConfig(
         url=os.environ["ARTIFACTORY_DEFAULT_URL"],
         bearer_token=os.environ["ARTIFACTORY_DEFAULT_ADMIN_BEARER_TOKEN"],
         username="admin",
@@ -42,14 +42,12 @@ class TestBaseReal(unittest.TestCase):
         cls.logger = logging.getLogger("pyartifactory_real")
         cls.logger.info("setting up the test class")
 
-        cls.DEFAULT: TestAuthConfig = cls.TEST_ADMIN_DEFAULT
-
-        cls.CLIENT_SOURCE: Artifactory = Artifactory(url=cls.TEST_ADMIN_SOURCE.url,
-                                                     access_token=cls.TEST_ADMIN_SOURCE.bearer_token)
-        cls.CLIENT_TARGET: Artifactory = Artifactory(url=cls.TEST_ADMIN_TARGET.url,
-                                                     access_token=cls.TEST_ADMIN_TARGET.bearer_token)
-        cls.CLIENT_DEFAULT: Artifactory = Artifactory(url=cls.TEST_ADMIN_DEFAULT.url,
-                                                 access_token=cls.TEST_ADMIN_DEFAULT.bearer_token)
+        cls.CLIENT_SOURCE: Artifactory = Artifactory(url=cls._TEST_ADMIN_SOURCE.url,
+                                                     access_token=cls._TEST_ADMIN_SOURCE.bearer_token)
+        cls.CLIENT_TARGET: Artifactory = Artifactory(url=cls._TEST_ADMIN_TARGET.url,
+                                                     access_token=cls._TEST_ADMIN_TARGET.bearer_token)
+        cls.CLIENT_DEFAULT: Artifactory = Artifactory(url=cls._TEST_ADMIN_DEFAULT.url,
+                                                      access_token=cls._TEST_ADMIN_DEFAULT.bearer_token)
 
     @classmethod
     def tearDownClass(cls):
