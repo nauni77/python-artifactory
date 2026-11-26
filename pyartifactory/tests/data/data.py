@@ -134,67 +134,86 @@ class TestData:
                   members=["py_test"]),
     ]
 
-    TEST_REPOSITORIES_LOCAL: list[TestRepositoryLocal] = [
-        TestRepositoryLocal(
-            prefix="py_test",
-            name="py_test-generic",
-            description="py_test_generic repository for testing",
-            package_type=PackageTypeEnum.generic
-        ),
-        TestRepositoryLocal(
+    TEST_REPOSITORIES_LOCAL_DICT: dict[str, TestRepositoryLocal] = {
+        "generic": TestRepositoryLocal(
+                prefix="py_test",
+                name="py_test-generic",
+                description="py_test_generic repository for testing",
+                package_type=PackageTypeEnum.generic
+            ),
+        "maven": TestRepositoryLocal(
             prefix="py_test",
             name="py_test-maven",
             description="py_test_maven repository for testing",
             package_type=PackageTypeEnum.maven
         ),
-        TestRepositoryLocal(
+        "pypi": TestRepositoryLocal(
             prefix="py_test",
             name="py_test-pypi",
             description="py_test_pypi repository for testing",
             package_type=PackageTypeEnum.pypi
         ),
-        TestRepositoryLocal(
+        "docker": TestRepositoryLocal(
             prefix="py_test",
             name="py_test-docker",
             description="py_test_docker repository for testing",
             package_type=PackageTypeEnum.docker
         ),
-        # "npm": "py_test-npm",
-        # "ivy": "py_test-ivy",
-        # "nuget": "py_test-nuget",
-    ]
+        # "npm": TestRepositoryLocal(
+        #     prefix="py_test",
+        #     name="py_test-npm",
+        #     description="py_test_npm repository for testing",
+        #     package_type=PackageTypeEnum.npm
+        # ),
+        # "ivy": TestRepositoryLocal(
+        #     prefix="py_test",
+        #     name="py_test-ivy",
+        #     description="py_test_ivy repository for testing",
+        #     package_type=PackageTypeEnum.ivy
+        # ),
+        # "nuget": TestRepositoryLocal(
+        #     prefix="py_test",
+        #     name="py_test-nuget",
+        #     description="py_test_nuget repository for testing",
+        #     package_type=PackageTypeEnum.nuget
+        # ),
+    }
+    TEST_REPOSITORIES_LOCAL = TEST_REPOSITORIES_LOCAL_DICT.values()
 
-    TEST_REPOSITORIES_REMOTE: list[TestRepositoryRemote] = [
-        TestRepositoryRemote(
+
+    TEST_REPOSITORIES_REMOTE_DICT: dict[str, TestRepositoryRemote] = {
+        "maven": TestRepositoryRemote(
             prefix="py_test",
             name="py_test-remote-maven",
             description="py_test-remote-maven repository for testing",
             package_type=PackageTypeEnum.maven,
             url="https://repo1.maven.org/maven2/",
         ),
-        TestRepositoryRemote(
+        "docker": TestRepositoryRemote(
             prefix="py_test",
             name="py_test-remote-docker",
             description="py_test-remote-docker repository for testing",
             package_type=PackageTypeEnum.docker,
             url="https://registry-1.docker.io/",
         ),
-    ]
+    }
+    TEST_REPOSITORIES_REMOTE = TEST_REPOSITORIES_REMOTE_DICT.values()
 
-    TEST_REPOSITORIES_VIRTUAL: list[TestRepositoryVirtual] = [
-        TestRepositoryVirtual(
+    TEST_REPOSITORIES_VIRTUAL_DICT: dict[str, TestRepositoryVirtual] = {
+        "maven": TestRepositoryVirtual(
             prefix="py_test",
             name="py_test-maven-virtual",
             package_type=PackageTypeEnum.maven,
             repositories=["py_test-remote-maven", "py_test-maven"]
         ),
-        TestRepositoryVirtual(
+        "docker": TestRepositoryVirtual(
             prefix="py_test",
             name="py_test-docker-virtual",
             package_type=PackageTypeEnum.docker,
             repositories=["py_test-remote-docker", "py_test-docker"]
         ),
-    ]
+    }
+    TEST_REPOSITORIES_VIRTUAL = TEST_REPOSITORIES_VIRTUAL_DICT.values()
 
     TEST_PERMISSIONS: list[TestPermission] = [
         TestPermission(
