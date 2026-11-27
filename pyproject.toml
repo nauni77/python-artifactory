@@ -183,4 +183,4 @@ exclude_dirs = ["tests"]
 [tool.poetry.requires-plugins]
 poethepoet = { version = "^0.48.0", extras = ["poetry_plugin"] }
 poetry-plugin-up = { version = "^0.9.0", extras = ["poetry_plugin"] }
-poetry-plugin-gitversion = { version = "^0.1.9", extras = ["poetry_plugin"] }
+poetry-plugin-gitversion = { version = "^0.1.10", extras = ["poetry_plugin"] }
