@@ -106,9 +106,9 @@ class ArtifactoryArtifact(ArtifactoryObject):
           https://docs.jfrog.com/artifactory/reference/deployartifactsfromarchive
 
         Deploy a file or directory.
+        :param local_file_location: Location of the file or folder to deploy
         :param artifact_path: Path to artifactory in Artifactory
         :param properties: Properties to set on the artifact
-        :param local_file_location: Location of the file or folder to deploy
         :param checksum_enabled: Enable checksum generation and use it for validation of the deployment.
                                  This does not upload the file if the checksum already exists in Artifactory.
                                  This is useful for large files that are already present in Artifactory.
@@ -275,7 +275,7 @@ class ArtifactoryArtifact(ArtifactoryObject):
 
         :param artifact_path: Path to file or directory in Artifactory, includes the repository name
         :param local_directory_path: Local path to where the artifact will be downloaded, default "."
-        :return: name of the created file
+        :return: name of the created file or directory stored all files from the artifact_path
         """
         artifact_path = artifact_path.rstrip("/")
         basename = artifact_path.split("/")[-1]
@@ -287,6 +287,7 @@ class ArtifactoryArtifact(ArtifactoryObject):
             if isinstance(art, ArtifactFolderInfoResponse):
                 local_path.mkdir(exist_ok=True)
             else:
+                logger.debug(f"Start downloading artifact {full_path} to {local_path}")
                 self._download(full_path, local_path.parent)
         return Path(local_directory_path).joinpath(basename)
 
